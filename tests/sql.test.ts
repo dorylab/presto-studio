@@ -85,3 +85,26 @@ test('the query boundary redacts upstream errors', async () => {
         { message: 'DRIVER_ERROR' },
     );
 });
+
+test('Presto scans page without coordinator OFFSET support and avoid marker collisions', async () => {
+    const queries: string[] = [];
+    const driver = await sqlDriver(
+        'presto',
+        'tpch',
+        async sql => {
+            queries.push(sql);
+            if (sql.includes('information_schema.')) {
+                return { columns: [], rows: [['DORY_POSITION', 'bigint', 'NO']], truncated: false };
+            }
+            return { columns: [{ name: 'DORY_POSITION', type: 'bigint' }], rows: [[1], [2]], truncated: false };
+        },
+        signal,
+    );
+    assert.ok(driver.scan);
+    const first = await driver.scan({ table: 'tiny.orders', limit: 1, offset: 0 }, signal);
+    assert.equal(queries.at(-1), 'SELECT "DORY_POSITION" FROM "tpch"."tiny"."orders" LIMIT 2');
+    assert.equal(first.hasMore, true);
+    await driver.scan({ table: 'tiny.orders', limit: 1, offset: 1 }, signal);
+    assert.match(queries.at(-1)!, /row_number\(\) OVER \(\) AS dory_position_ .*WHERE dory_position_ > 1 LIMIT 2$/);
+    assert.ok(!queries.some(query => query.includes('OFFSET')));
+});

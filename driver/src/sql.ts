@@ -104,8 +104,22 @@ export async function sqlDriver(dialect: AnalyticDialect, defaultDatabase: strin
                 fields.map(c => c.name),
                 columns,
             );
-            const end = distributed ? ' OFFSET ' + offset + ' ROWS LIMIT ' + (limit + 1) : ' LIMIT ' + (limit + 1) + ' OFFSET ' + offset;
-            const result = await execute('SELECT ' + selected.map(ident).join(', ') + ' FROM ' + ref(db, table).path + end, limit + 1, s, db);
+            const projection = selected.map(ident).join(', ');
+            const source = ref(db, table).path;
+            let sql = 'SELECT ' + projection + ' FROM ' + source;
+            if (dialect === 'presto') {
+                // Presto can disable OFFSET at the coordinator, even for OFFSET 0.
+                if (offset > 0) {
+                    const names = new Set(selected.map(name => name.toLowerCase()));
+                    let marker = 'dory_position';
+                    while (names.has(marker)) marker += '_';
+                    sql = `SELECT ${projection} FROM (SELECT ${projection}, row_number() OVER () AS ${marker} FROM ${source}) AS dory_page WHERE ${marker} > ${offset}`;
+                }
+                sql += ' LIMIT ' + (limit + 1);
+            } else {
+                sql += distributed ? ' OFFSET ' + offset + ' ROWS LIMIT ' + (limit + 1) : ' LIMIT ' + (limit + 1) + ' OFFSET ' + offset;
+            }
+            const result = await execute(sql, limit + 1, s, db);
             const rows = records(result.columns, result.rows.slice(0, limit));
             return { rows, nextOffset: offset + rows.length, hasMore: result.truncated || result.rows.length > limit };
         },
